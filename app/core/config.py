@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
 class Settings(BaseSettings):
     app_name: str = "AI Customer Support System"
     app_env: str = "development"
@@ -20,6 +21,14 @@ class Settings(BaseSettings):
 
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-20b"
+
+    # Zendesk OAuth
+    zendesk_subdomain: str | None = None
+    zendesk_client_id: str | None = None
+    zendesk_client_secret: str | None = None
+    zendesk_oauth_scope: str = "tickets:read tickets:write"
+    zendesk_timeout_seconds: float = 15.0
+    zendesk_max_retries: int = 2
 
     # Embeddings
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"

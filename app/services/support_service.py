@@ -1,0 +1,599 @@
+import time
+import hashlib
+import logging
+
+from app.core.config import settings
+from app.schemas.classification import IntentCategory
+from app.schemas.support import (
+    SourceCitation,
+    SupportChatRequest,
+    SupportChatResponse,
+)
+from app.services.classification_service import (
+    ClassificationError,
+    ClassificationService,
+)
+from app.services.confidence_service import ConfidenceScorer
+from app.services.embedding_service import EmbeddingService
+from app.services.frustration_detector import FrustrationDetector
+from app.services.response_generation_service import (
+    ResponseGenerationService,
+)
+from app.services.zendesk_service import ZendeskService
+from app.integrations.pinecone_client import PineconeService
+
+logger = logging.getLogger(__name__)
+
+
+class SupportServiceError(Exception):
+    """Raised when the support workflow cannot safely continue."""
+
+
+class SupportService:
+
+    def __init__(
+        self,
+        classifier=None,
+        embedder=None,
+        pinecone=None,
+        response_generator=None,
+        confidence_scorer=None,
+        frustration_detector=None,
+        zendesk=None,
+    ):
+        self.classifier = classifier or ClassificationService()
+        self.embedder = embedder or EmbeddingService()
+        self.pinecone = pinecone or PineconeService()
+        self.response_generator = (
+            response_generator or ResponseGenerationService()
+        )
+        self.confidence_scorer = confidence_scorer or ConfidenceScorer()
+        self.frustration_detector = (
+            frustration_detector or FrustrationDetector()
+        )
+        self.zendesk = zendesk or ZendeskService()
+
+    def _retrieve_sources(self, message: str) -> list[dict]:
+        query_embedding = self.embedder.embed_query(message)
+
+        results = self.pinecone.search(
+            query_embedding=query_embedding,
+            top_k=5,
+        )
+
+        relevant = [
+            result
+            for result in results
+            if float(result.get("score") or 0) >= 0.30
+        ]
+
+        sources = []
+
+        for index, result in enumerate(relevant, start=1):
+            sources.append(
+                {
+                    "citation_id": f"S{index}",
+                    "id": result.get("id"),
+                    "text": result.get("text") or "",
+                    "source_filename": (
+                        result.get("source_filename") or "Unknown"
+                    ),
+                    "section_title": (
+                        result.get("section_title") or "Unknown"
+                    ),
+                    "question_id": result.get("question_id"),
+                    "score": float(result.get("score") or 0),
+                    "document_hash": result.get("document_hash"),
+                }
+            )
+
+        return sources
+
+    @staticmethod
+    def _idempotency_key(
+        request: SupportChatRequest,
+        intent: IntentCategory,
+    ) -> str:
+
+        if request.request_id:
+            return request.request_id
+
+        time_bucket = int(time.time() // 600)
+
+        raw = (
+            f"{request.customer_email or 'anonymous'}|"
+            f"{intent.value}|"
+            f"{request.message.casefold().strip()}|"
+            f"{time_bucket}"
+        )
+
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _citation_models(
+        sources: list[dict],
+        used_citations: list[str],
+    ) -> list[SourceCitation]:
+
+        selected = [
+            source
+            for source in sources
+            if source["citation_id"] in used_citations
+        ]
+
+        return [
+            SourceCitation(
+                citation_id=source["citation_id"],
+                source_filename=source["source_filename"],
+                section_title=source["section_title"],
+                question_id=source["question_id"],
+                relevance_score=source["score"],
+            )
+            for source in selected
+        ]
+
+    @staticmethod
+    def _normalise_issues(classification, message: str) -> list[dict]:
+        classified_issues = getattr(classification, "issues", None)
+
+        if classified_issues:
+            return [
+                {
+                    "issue_key": f"I{index}",
+                    "intent": issue.intent,
+                    "issue_description": getattr(
+                        issue,
+                        "issue_description",
+                        message,
+                    ),
+                    "search_query": getattr(
+                        issue,
+                        "search_query",
+                        message,
+                    ),
+                }
+                for index, issue in enumerate(
+                    classified_issues[:4],
+                    start=1,
+                )
+            ]
+
+        intent = classification.intent
+
+        # Older test fixtures and single-intent classifiers
+        # may not provide a reason field.
+        reason = getattr(
+            classification,
+            "reason",
+            message,
+        )
+
+        return [
+            {
+                "issue_key": "I1",
+                "intent": intent,
+                "issue_description": reason or message,
+                "search_query": message,
+            }
+        ]
+
+    def _retrieve_multi_intent_sources(
+        self,
+        issues: list[dict],
+    ) -> list[dict]:
+        """
+        Retrieve evidence separately for each issue.
+
+        Identical documents are deduplicated, but each document
+        retains the intents it supports.
+        """
+
+        merged = {}
+        next_citation_number = 1
+
+        for issue in issues:
+            intent = issue["intent"]
+            query = issue["search_query"]
+            issue_key = issue["issue_key"]
+
+            retrieved = self._retrieve_sources(query)
+
+            for source in retrieved:
+
+                # Prefer the Pinecone record ID for deduplication.
+                # Fall back to document content and metadata.
+                if source.get("id"):
+                    dedup_key = str(source["id"])
+                else:
+                    dedup_key = hashlib.sha256(
+                        (
+                            f"{source['source_filename']}|"
+                            f"{source['section_title']}|"
+                            f"{source['text']}"
+                        ).encode("utf-8")
+                    ).hexdigest()
+
+                if dedup_key in merged:
+                    existing = merged[dedup_key]
+
+                    if issue_key not in existing["issue_keys"]:
+                        existing["issue_keys"].append(issue_key)
+
+                    existing["issue_scores"][issue_key] = source["score"]
+
+                    existing["score"] = max(
+                        existing["score"],
+                        source["score"],
+                    )
+
+                else:
+                    source["citation_id"] = f"S{next_citation_number}"
+                    source["intents"] = [intent.value]
+                    source["issue_keys"] = [issue_key]
+                    source["issue_scores"] = {
+                        issue_key: source["score"]
+                    }
+
+                    merged[dedup_key] = source
+                    next_citation_number += 1
+
+        return list(merged.values())
+
+    def _escalate(
+        self,
+        *,
+        request: SupportChatRequest,
+        intent: IntentCategory,
+        confidence: float,
+        frustration_detected: bool,
+        reasons: list[str],
+        sources: list[dict],
+        identified_intents: list[IntentCategory] | None = None,
+    ) -> SupportChatResponse:
+
+        ticket_id = None
+        ticket_status = "not_configured"
+
+        idempotency_key = self._idempotency_key(
+            request,
+            intent,
+        )
+
+        try:
+            ticket_result = self.zendesk.create_escalation_ticket(
+                idempotency_key=idempotency_key,
+                customer_message=request.message,
+                intent=intent.value,
+                confidence=confidence,
+                escalation_reasons=reasons,
+                sources=sources,
+                customer_email=request.customer_email,
+                customer_name=request.customer_name,
+            )
+
+            ticket_status = ticket_result["status"]
+            ticket_id = ticket_result.get("ticket_id")
+
+        except Exception:
+            logger.exception(
+                "Zendesk escalation ticket creation failed."
+            )
+            ticket_status = "failed"
+
+        if ticket_status in ("created", "already_exists"):
+            message = (
+                "I've escalated your request to our support team. "
+                f"Your reference number is {ticket_id}."
+            )
+
+        elif ticket_status == "pending":
+            message = (
+                "Your support request is already being processed. "
+                "Please wait while the handoff is completed."
+            )
+
+        elif ticket_status == "not_configured":
+            message = (
+                "Your request needs human support. "
+                "Automatic ticket creation is not configured in this "
+                "environment, so no Zendesk ticket has been created."
+            )
+
+        else:
+            message = (
+                "Your request needs human support, but automatic ticket "
+                "creation did not complete. Please try again or contact "
+                "your usual support channel."
+            )
+
+        return SupportChatResponse(
+            status="escalated",
+            message=message,
+            intent=intent,
+            identified_intents=identified_intents or [intent],
+            confidence=confidence,
+            frustration_detected=frustration_detected,
+            escalation_reasons=reasons,
+            sources=[
+                SourceCitation(
+                    citation_id=source["citation_id"],
+                    source_filename=source["source_filename"],
+                    section_title=source["section_title"],
+                    question_id=source["question_id"],
+                    relevance_score=source["score"],
+                )
+                for source in sources
+            ],
+            zendesk_ticket_id=ticket_id,
+            zendesk_ticket_status=ticket_status,
+        )
+
+    def handle_message(
+        self,
+        request: SupportChatRequest,
+    ) -> SupportChatResponse:
+
+        # 1. Classify the customer message.
+        try:
+            classification = self.classifier.classify(
+                request.message
+            )
+
+        except ClassificationError as exc:
+            raise SupportServiceError(
+                "Customer message classification is unavailable."
+            ) from exc
+
+        primary_intent = classification.intent
+        issues = self._normalise_issues(
+            classification,
+            request.message,
+        )
+
+        identified_intents = list(
+            dict.fromkeys(
+                issue["intent"] for issue in issues
+            )
+        )
+
+        if not issues:
+            raise SupportServiceError(
+                "No customer issues could be identified."
+            )
+
+        # 2. Detect frustration independently of intent.
+        frustration = self.frustration_detector.detect(
+            request.message
+        )
+
+        # 3. Retrieve evidence separately for every issue.
+        try:
+            sources = self._retrieve_multi_intent_sources(
+                issues
+            )
+
+        except Exception as exc:
+            logger.exception("Knowledge retrieval failed.")
+
+            raise SupportServiceError(
+                "Knowledge retrieval is temporarily unavailable."
+            ) from exc
+
+        reasons = []
+
+        if len(issues) > 1:
+            reasons.append("multiple_customer_issues")
+
+        if frustration["is_frustrated"]:
+            reasons.append("customer_frustrated")
+
+        if not sources:
+            reasons.append("insufficient_retrieval_evidence")
+
+            return self._escalate(
+                request=request,
+                intent=primary_intent,
+                confidence=0.0,
+                frustration_detected=frustration["is_frustrated"],
+                reasons=reasons,
+                sources=[],
+                identified_intents=identified_intents,
+            )
+
+        # 4. Frustrated customers must be handed over.
+        if frustration["is_frustrated"]:
+            return self._escalate(
+                request=request,
+                intent=primary_intent,
+                confidence=0.0,
+                frustration_detected=True,
+                reasons=reasons,
+                sources=sources,
+                identified_intents=identified_intents,
+            )
+
+        # 5. Check evidence coverage for every identified issue.
+        issue_sources = {}
+
+        for issue in issues:
+            intent_value = issue["intent"].value
+
+            matching_sources = [
+                {
+                    **source,
+                    "score": source["issue_scores"][issue["issue_key"]],
+                }
+                for source in sources
+                if issue["issue_key"] in source["issue_keys"]
+            ]
+
+            issue_sources[intent_value] = matching_sources
+
+            if not matching_sources:
+                reasons.append(
+                    f"insufficient_evidence_for_{intent_value}"
+                )
+                continue
+
+            top_score = max(
+                source["score"]
+                for source in matching_sources
+            )
+
+            if top_score < 0.35:
+                reasons.append("low_retrieval_relevance")
+
+                specific_reason = (
+                    f"low_retrieval_relevance_for_{intent_value}"
+                )
+
+                if specific_reason not in reasons:
+                    reasons.append(specific_reason)
+
+        if reasons and any(
+            reason.startswith(
+                (
+                    "insufficient_evidence_for_",
+                    "low_retrieval_relevance_for_",
+                )
+            )
+            for reason in reasons
+        ):
+            return self._escalate(
+                request=request,
+                intent=primary_intent,
+                confidence=0.0,
+                frustration_detected=False,
+                reasons=reasons,
+                sources=sources,
+                identified_intents=identified_intents,
+            )
+
+        # 6. Generate one response addressing every issue.
+        intent_context = "\n".join(
+            (
+                f"- {issue['intent'].value}: "
+                f"{issue['issue_description']}"
+            )
+            for issue in issues
+        )
+
+        try:
+            generated = self.response_generator.generate(
+                message=request.message,
+                intent=intent_context,
+                sources=sources,
+            )
+
+            if not isinstance(generated, dict):
+                raise ValueError(
+                    "Generated response must be a dictionary."
+                )
+
+            answer = generated.get("answer")
+            citations = generated.get("citations")
+            provider = generated.get("provider")
+
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError(
+                    "Generated answer is missing or empty."
+                )
+
+            if not isinstance(citations, list) or not citations:
+                raise ValueError(
+                    "Generated answer has no valid citations."
+                )
+
+            if provider not in ("gemini", "groq"):
+                raise ValueError(
+                    "Generated response has an invalid provider."
+                )
+
+            allowed_citations = {
+                source["citation_id"]
+                for source in sources
+            }
+
+            if any(
+                not isinstance(citation, str)
+                or citation not in allowed_citations
+                for citation in citations
+            ):
+                raise ValueError(
+                    "Generated response contains invalid citations."
+                )
+
+        except Exception:
+            logger.exception(
+                "Response generation or validation failed."
+            )
+
+            reasons.append("response_generation_failed")
+
+            return self._escalate(
+                request=request,
+                intent=primary_intent,
+                confidence=0.0,
+                frustration_detected=False,
+                reasons=reasons,
+                sources=sources,
+                identified_intents=identified_intents,
+            )
+
+        # 7. Score confidence independently for every issue.
+        issue_confidences = []
+
+        for issue in issues:
+            intent = issue["intent"]
+            matching_sources = issue_sources[intent.value]
+
+            matching_citations = [
+                citation
+                for citation in citations
+                if any(
+                    source["citation_id"] == citation
+                    for source in matching_sources
+                )
+            ]
+
+            issue_confidence = self.confidence_scorer.score(
+                results=matching_sources,
+                citations=matching_citations,
+                intent=intent,
+            )
+
+            issue_confidences.append(issue_confidence)
+
+        # The weakest issue determines overall confidence.
+        confidence = min(issue_confidences)
+
+        # 8. Apply the escalation threshold.
+        if confidence < settings.confidence_threshold:
+            reasons.append("low_confidence")
+
+            return self._escalate(
+                request=request,
+                intent=primary_intent,
+                confidence=confidence,
+                frustration_detected=False,
+                reasons=reasons,
+                sources=sources,
+                identified_intents=identified_intents,
+            )
+
+        # 9. Return the complete grounded answer.
+        return SupportChatResponse(
+            status="answered",
+            message=answer,
+            intent=primary_intent,
+            identified_intents=identified_intents,
+            confidence=confidence,
+            frustration_detected=False,
+            escalation_reasons=[],
+            sources=self._citation_models(
+                sources,
+                citations,
+            ),
+            zendesk_ticket_status="not_required",
+            llm_provider=provider,
+        )

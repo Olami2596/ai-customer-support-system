@@ -1,7 +1,12 @@
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 
 class IntentCategory(str, Enum):
@@ -11,15 +16,18 @@ class IntentCategory(str, Enum):
     TECHNICAL_ISSUE = "technical_issue"
 
 
+class ClassifiedIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    intent: IntentCategory
+    issue_description: str = Field(min_length=3, max_length=500)
+    search_query: str = Field(min_length=3, max_length=1000)
+
+
 class ClassificationRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    message: str = Field(
-        ...,
-        min_length=1,
-        max_length=10000,
-        description="The customer's message to classify.",
-    )
+    message: str = Field(..., min_length=1, max_length=10000)
 
     @field_validator("message")
     @classmethod
@@ -30,16 +38,18 @@ class ClassificationRequest(BaseModel):
 
 
 class ClassificationOutput(BaseModel):
-    """The structured fields expected from an LLM provider."""
-
     model_config = ConfigDict(extra="forbid")
 
     intent: IntentCategory
     reason: str = Field(min_length=3, max_length=500)
 
+    # The primary intent remains available for backward compatibility.
+    issues: list[ClassifiedIssue] = Field(
+        default_factory=list,
+        max_length=4,
+    )
+
 
 class ClassificationResponse(ClassificationOutput):
-    """The API response, including application-controlled provider metadata."""
-
     provider: Literal["gemini", "groq"]
     model: str

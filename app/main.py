@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from app.core.config import settings
 from app.api.routes.classification import router as classification_router
+from app.api.routes.support import router as support_router
 
 app = FastAPI(
     title=settings.app_name,
@@ -12,6 +13,11 @@ app = FastAPI(
 
 app.include_router(
     classification_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    support_router,
     prefix="/api/v1",
 )
 
