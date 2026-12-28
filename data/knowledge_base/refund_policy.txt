@@ -1,0 +1,41 @@
+NexaFlow Refund and Cancellation Policy Guide
+=============================================
+
+1. Cancellation
+---------------
+- Customers can cancel subscriptions through their account billing settings.
+- Cancellation prevents future renewals.
+- Access generally remains available until the end of the current billing period; cancellation does not normally end access immediately.
+- Customers may be able to reactivate a cancelled subscription through billing settings, depending on account status.
+
+2. Refund eligibility
+---------------------
+- Eligible customers can request a refund within 14 days of their initial subscription purchase.
+- Renewal payments are not automatically refundable.
+- All refund requests are subject to review. A request is not a guarantee of approval.
+
+3. How to request a refund
+--------------------------
+- Contact NexaFlow customer support.
+- Provide your registered email address, payment date, and reason for requesting the refund.
+- Do not include passwords, full payment card details, API keys, or authentication tokens in the request.
+
+4. Refund processing
+--------------------
+- Refund processing times depend on the payment provider and financial institution.
+- The available FAQ does not specify a guaranteed processing period.
+
+5. Billing questions and duplicate charges
+------------------------------------------
+- Customers can review available billing records and invoices through account billing settings.
+- If a customer believes they were charged twice, they should review billing history and contact customer support with relevant transaction details.
+- Available payment methods are displayed during checkout and may depend on the customer's location and payment provider.
+
+6. Important limitations
+------------------------
+- Specific billing conditions may depend on the customer's subscription plan and applicable service terms.
+- This guide summarizes general NexaFlow FAQ information. It does not create additional refund guarantees or override applicable service terms.
+
+Source note
+This guide is based on the NexaFlow FAQ supplied for this project. Where the FAQ does not specify a detail, this guide does not invent one.
+NexaFlow is a fictional project company. The .example email address is a placeholder and must be replaced before any real-world use.

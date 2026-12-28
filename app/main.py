@@ -1,12 +1,18 @@
 from fastapi import FastAPI
 
 from app.core.config import settings
+from app.api.routes.classification import router as classification_router
 
 app = FastAPI(
     title=settings.app_name,
     description="AI-powered customer support automation platform",
     version="1.0.0",
     debug=settings.debug,
+)
+
+app.include_router(
+    classification_router,
+    prefix="/api/v1",
 )
 
 
