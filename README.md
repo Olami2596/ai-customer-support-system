@@ -173,7 +173,7 @@ ai-customer-support-system/
 ### 2. Clone the repository
 
 ```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
+git clone https://github.com/Olami2596/ai-customer-support-system.git
 cd ai-customer-support-system
 ```
 
