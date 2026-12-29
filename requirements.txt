@@ -14,3 +14,7 @@ google-genai
 groq
 pytest
 pytest-asyncio
+APScheduler
+Markdown
+bleach
+tzdata

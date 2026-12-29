@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     # Support agent authentication
     support_agent_api_key: str | None = None
 
+    # Automated Weekly Reporting
+    report_scheduler_enabled: bool = False
+    report_recipient_email: str | None = None
+
+    report_schedule_day_of_week: str = "mon"
+    report_schedule_hour: int = 8
+    report_schedule_minute: int = 0
+    report_schedule_timezone: str = "Africa/Lagos"
+
     # Embeddings
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimension: int = 384
