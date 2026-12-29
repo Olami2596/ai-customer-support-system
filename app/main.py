@@ -4,6 +4,7 @@ from app.core.config import settings
 from app.api.routes.classification import router as classification_router
 from app.api.routes.support import router as support_router
 from app.api.routes.csat import router as csat_router
+from app.api.routes import agent
 
 app = FastAPI(
     title=settings.app_name,
@@ -24,6 +25,11 @@ app.include_router(
 
 app.include_router(
     csat_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    agent.router,
     prefix="/api/v1",
 )
 

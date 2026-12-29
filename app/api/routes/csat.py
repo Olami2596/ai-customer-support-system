@@ -9,6 +9,7 @@ from app.schemas.csat import (
     CSATSummaryResponse,
 )
 from app.services.csat_service import CSATError, CSATService
+from app.core.security import require_support_agent
 
 router = APIRouter(tags=["Customer Satisfaction"])
 
@@ -149,6 +150,7 @@ def submit_csat(
 @router.get(
     "/csat/summary",
     response_model=CSATSummaryResponse,
+    dependencies=[Depends(require_support_agent)],
 )
 def csat_summary(
     service: CSATService = Depends(get_csat_service),

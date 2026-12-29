@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     secret_key: str | None = None
     app_base_url: str = "http://127.0.0.1:8000"
 
+    # Support agent authentication
+    support_agent_api_key: str | None = None
+
     # Embeddings
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimension: int = 384

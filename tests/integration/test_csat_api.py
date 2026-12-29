@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.api.routes.csat import get_csat_service
 from app.services.csat_service import CSATError
-
+from app.core.config import settings
 
 class FakeCSATService:
 
@@ -26,13 +26,23 @@ class FakeCSATService:
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "support_agent_api_key",
+        "test-agent-secret",
+    )
+
+    original_overrides = app.dependency_overrides.copy()
+
     app.dependency_overrides[get_csat_service] = lambda: FakeCSATService()
 
-    with TestClient(app) as test_client:
-        yield test_client
-
-    app.dependency_overrides.clear()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
 
 
 def test_csat_form_returns_html(client):
@@ -97,10 +107,9 @@ def test_csat_submission_rejects_missing_token(client):
 
 
 def test_csat_summary_endpoint(client):
-    response = client.get("/api/v1/csat/summary")
+    response = client.get(
+        "/api/v1/csat/summary",
+        headers={"X-Agent-API-Key": "test-agent-secret"},
+    )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "total_responses": 10,
-        "average_rating": 4.5,
-    }

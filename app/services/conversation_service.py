@@ -15,6 +15,10 @@ class ConversationError(Exception):
     pass
 
 
+class ConversationNotFoundError(ConversationError):
+    pass
+
+
 class ConversationService:
 
     CONVERSATIONS = "Conversations"
@@ -226,7 +230,7 @@ class ConversationService:
         conversation = self.get_conversation(conversation_id)
 
         if not conversation:
-            raise ConversationError("Conversation was not found.")
+            raise ConversationNotFoundError("Conversation was not found.")
 
         previous_status = conversation.get("status")
 
