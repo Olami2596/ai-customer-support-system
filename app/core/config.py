@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     # LLM providers
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
-
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-20b"
 
@@ -29,6 +28,24 @@ class Settings(BaseSettings):
     zendesk_oauth_scope: str = "tickets:read tickets:write"
     zendesk_timeout_seconds: float = 15.0
     zendesk_max_retries: int = 2
+
+    # Airtable
+    airtable_api_key: str | None = None
+    airtable_base_id: str | None = None
+    airtable_timeout_seconds: float = 15.0
+    airtable_max_retries: int = 2
+
+    # Resend
+    resend_api_key: str | None = None
+    sender_email: str | None = None
+    resend_timeout_seconds: float = 15.0
+    email_mode: str = "development"
+    resend_test_email: str | None = None
+
+    # CSAT
+    csat_token_expiry_hours: int = 72
+    secret_key: str | None = None
+    app_base_url: str = "http://127.0.0.1:8000"
 
     # Embeddings
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"

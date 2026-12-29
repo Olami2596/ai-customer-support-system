@@ -1,6 +1,7 @@
 import time
 import hashlib
 import logging
+import inspect
 
 from app.core.config import settings
 from app.schemas.classification import IntentCategory
@@ -20,6 +21,10 @@ from app.services.response_generation_service import (
     ResponseGenerationService,
 )
 from app.services.zendesk_service import ZendeskService
+from app.services.conversation_service import (
+    ConversationError,
+    ConversationService,
+)
 from app.integrations.pinecone_client import PineconeService
 
 logger = logging.getLogger(__name__)
@@ -40,20 +45,36 @@ class SupportService:
         confidence_scorer=None,
         frustration_detector=None,
         zendesk=None,
+        conversation_service=None,
     ):
+
         self.classifier = classifier or ClassificationService()
         self.embedder = embedder or EmbeddingService()
         self.pinecone = pinecone or PineconeService()
-        self.response_generator = (
-            response_generator or ResponseGenerationService()
-        )
+
+        self.response_generator = response_generator or ResponseGenerationService()
+
         self.confidence_scorer = confidence_scorer or ConfidenceScorer()
-        self.frustration_detector = (
-            frustration_detector or FrustrationDetector()
-        )
+
+        self.frustration_detector = frustration_detector or FrustrationDetector()
+
         self.zendesk = zendesk or ZendeskService()
 
-    def _retrieve_sources(self, message: str) -> list[dict]:
+        self.conversation_service = conversation_service
+
+        # Enable persistent conversations when Airtable is configured.
+        if (
+            self.conversation_service is None
+            and settings.airtable_api_key
+            and settings.airtable_base_id
+        ):
+            self.conversation_service = ConversationService()
+
+    def _retrieve_sources(
+        self,
+        message: str,
+    ) -> list[dict]:
+
         query_embedding = self.embedder.embed_query(message)
 
         results = self.pinecone.search(
@@ -62,9 +83,7 @@ class SupportService:
         )
 
         relevant = [
-            result
-            for result in results
-            if float(result.get("score") or 0) >= 0.30
+            result for result in results if float(result.get("score") or 0) >= 0.30
         ]
 
         sources = []
@@ -75,12 +94,8 @@ class SupportService:
                     "citation_id": f"S{index}",
                     "id": result.get("id"),
                     "text": result.get("text") or "",
-                    "source_filename": (
-                        result.get("source_filename") or "Unknown"
-                    ),
-                    "section_title": (
-                        result.get("section_title") or "Unknown"
-                    ),
+                    "source_filename": (result.get("source_filename") or "Unknown"),
+                    "section_title": (result.get("section_title") or "Unknown"),
                     "question_id": result.get("question_id"),
                     "score": float(result.get("score") or 0),
                     "document_hash": result.get("document_hash"),
@@ -116,9 +131,7 @@ class SupportService:
     ) -> list[SourceCitation]:
 
         selected = [
-            source
-            for source in sources
-            if source["citation_id"] in used_citations
+            source for source in sources if source["citation_id"] in used_citations
         ]
 
         return [
@@ -133,8 +146,16 @@ class SupportService:
         ]
 
     @staticmethod
-    def _normalise_issues(classification, message: str) -> list[dict]:
-        classified_issues = getattr(classification, "issues", None)
+    def _normalise_issues(
+        classification,
+        message: str,
+    ) -> list[dict]:
+
+        classified_issues = getattr(
+            classification,
+            "issues",
+            None,
+        )
 
         if classified_issues:
             return [
@@ -160,8 +181,6 @@ class SupportService:
 
         intent = classification.intent
 
-        # Older test fixtures and single-intent classifiers
-        # may not provide a reason field.
         reason = getattr(
             classification,
             "reason",
@@ -177,16 +196,61 @@ class SupportService:
             }
         ]
 
+    @staticmethod
+    def _contextualize_issue_queries(
+        issues: list[dict],
+        conversation_history: list[dict] | None = None,
+    ) -> list[dict]:
+        """
+        Add recent conversation context to retrieval queries.
+
+        This helps Pinecone understand follow-up references such as
+        'that plan', 'the same issue', and 'that price'.
+        """
+
+        if not conversation_history:
+            return issues
+
+        context_messages = []
+
+        for turn in conversation_history[-6:]:
+            sender = turn.get("sender")
+            content = turn.get("content", "")
+
+            if sender not in ("customer", "assistant"):
+                continue
+
+            if not isinstance(content, str) or not content.strip():
+                continue
+
+            context_messages.append(
+                f"{sender}: {content.strip()[:500]}"
+            )
+
+        if not context_messages:
+            return issues
+
+        context = "\n".join(context_messages)
+
+        contextualized_issues = []
+
+        for issue in issues:
+            updated_issue = dict(issue)
+
+            updated_issue["search_query"] = (
+                f"Previous conversation context:\n{context}\n\n"
+                f"Current customer question:\n"
+                f"{issue['search_query']}"
+            )
+
+            contextualized_issues.append(updated_issue)
+
+        return contextualized_issues
+
     def _retrieve_multi_intent_sources(
         self,
         issues: list[dict],
     ) -> list[dict]:
-        """
-        Retrieve evidence separately for each issue.
-
-        Identical documents are deduplicated, but each document
-        retains the intents it supports.
-        """
 
         merged = {}
         next_citation_number = 1
@@ -200,8 +264,6 @@ class SupportService:
 
             for source in retrieved:
 
-                # Prefer the Pinecone record ID for deduplication.
-                # Fall back to document content and metadata.
                 if source.get("id"):
                     dedup_key = str(source["id"])
                 else:
@@ -228,11 +290,11 @@ class SupportService:
 
                 else:
                     source["citation_id"] = f"S{next_citation_number}"
+
                     source["intents"] = [intent.value]
                     source["issue_keys"] = [issue_key]
-                    source["issue_scores"] = {
-                        issue_key: source["score"]
-                    }
+
+                    source["issue_scores"] = {issue_key: source["score"]}
 
                     merged[dedup_key] = source
                     next_citation_number += 1
@@ -275,9 +337,8 @@ class SupportService:
             ticket_id = ticket_result.get("ticket_id")
 
         except Exception:
-            logger.exception(
-                "Zendesk escalation ticket creation failed."
-            )
+            logger.exception("Zendesk escalation ticket creation failed.")
+
             ticket_status = "failed"
 
         if ticket_status in ("created", "already_exists"):
@@ -328,16 +389,44 @@ class SupportService:
             zendesk_ticket_status=ticket_status,
         )
 
-    def handle_message(
+    def _generate_response(
+        self,
+        *,
+        message: str,
+        intent: str,
+        sources: list[dict],
+        conversation_history: list[dict],
+    ) -> dict:
+
+        generate = self.response_generator.generate
+
+        parameters = inspect.signature(generate).parameters
+
+        supports_history = "conversation_history" in parameters or any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+
+        kwargs = {
+            "message": message,
+            "intent": intent,
+            "sources": sources,
+        }
+
+        if supports_history:
+            kwargs["conversation_history"] = conversation_history
+
+        return generate(**kwargs)
+
+    def _process_message(
         self,
         request: SupportChatRequest,
+        conversation_history: list[dict] | None = None,
     ) -> SupportChatResponse:
 
         # 1. Classify the customer message.
         try:
-            classification = self.classifier.classify(
-                request.message
-            )
+            classification = self.classifier.classify(request.message)
 
         except ClassificationError as exc:
             raise SupportServiceError(
@@ -345,32 +434,28 @@ class SupportService:
             ) from exc
 
         primary_intent = classification.intent
+
         issues = self._normalise_issues(
             classification,
             request.message,
         )
 
-        identified_intents = list(
-            dict.fromkeys(
-                issue["intent"] for issue in issues
-            )
+        issues = self._contextualize_issue_queries(
+            issues,
+            conversation_history,
         )
+
+        identified_intents = list(dict.fromkeys(issue["intent"] for issue in issues))
 
         if not issues:
-            raise SupportServiceError(
-                "No customer issues could be identified."
-            )
+            raise SupportServiceError("No customer issues could be identified.")
 
         # 2. Detect frustration independently of intent.
-        frustration = self.frustration_detector.detect(
-            request.message
-        )
+        frustration = self.frustration_detector.detect(request.message)
 
         # 3. Retrieve evidence separately for every issue.
         try:
-            sources = self._retrieve_multi_intent_sources(
-                issues
-            )
+            sources = self._retrieve_multi_intent_sources(issues)
 
         except Exception as exc:
             logger.exception("Knowledge retrieval failed.")
@@ -430,22 +515,16 @@ class SupportService:
             issue_sources[intent_value] = matching_sources
 
             if not matching_sources:
-                reasons.append(
-                    f"insufficient_evidence_for_{intent_value}"
-                )
+                reasons.append(f"insufficient_evidence_for_{intent_value}")
+
                 continue
 
-            top_score = max(
-                source["score"]
-                for source in matching_sources
-            )
+            top_score = max(source["score"] for source in matching_sources)
 
             if top_score < 0.35:
                 reasons.append("low_retrieval_relevance")
 
-                specific_reason = (
-                    f"low_retrieval_relevance_for_{intent_value}"
-                )
+                specific_reason = f"low_retrieval_relevance_for_{intent_value}"
 
                 if specific_reason not in reasons:
                     reasons.append(specific_reason)
@@ -471,62 +550,44 @@ class SupportService:
 
         # 6. Generate one response addressing every issue.
         intent_context = "\n".join(
-            (
-                f"- {issue['intent'].value}: "
-                f"{issue['issue_description']}"
-            )
+            (f"- {issue['intent'].value}: " f"{issue['issue_description']}")
             for issue in issues
         )
 
         try:
-            generated = self.response_generator.generate(
+            generated = self._generate_response(
                 message=request.message,
                 intent=intent_context,
                 sources=sources,
+                conversation_history=conversation_history or [],
             )
 
             if not isinstance(generated, dict):
-                raise ValueError(
-                    "Generated response must be a dictionary."
-                )
+                raise ValueError("Generated response must be a dictionary.")
 
             answer = generated.get("answer")
             citations = generated.get("citations")
             provider = generated.get("provider")
 
             if not isinstance(answer, str) or not answer.strip():
-                raise ValueError(
-                    "Generated answer is missing or empty."
-                )
+                raise ValueError("Generated answer is missing or empty.")
 
             if not isinstance(citations, list) or not citations:
-                raise ValueError(
-                    "Generated answer has no valid citations."
-                )
+                raise ValueError("Generated answer has no valid citations.")
 
             if provider not in ("gemini", "groq"):
-                raise ValueError(
-                    "Generated response has an invalid provider."
-                )
+                raise ValueError("Generated response has an invalid provider.")
 
-            allowed_citations = {
-                source["citation_id"]
-                for source in sources
-            }
+            allowed_citations = {source["citation_id"] for source in sources}
 
             if any(
-                not isinstance(citation, str)
-                or citation not in allowed_citations
+                not isinstance(citation, str) or citation not in allowed_citations
                 for citation in citations
             ):
-                raise ValueError(
-                    "Generated response contains invalid citations."
-                )
+                raise ValueError("Generated response contains invalid citations.")
 
         except Exception:
-            logger.exception(
-                "Response generation or validation failed."
-            )
+            logger.exception("Response generation or validation failed.")
 
             reasons.append("response_generation_failed")
 
@@ -545,15 +606,13 @@ class SupportService:
 
         for issue in issues:
             intent = issue["intent"]
+
             matching_sources = issue_sources[intent.value]
 
             matching_citations = [
                 citation
                 for citation in citations
-                if any(
-                    source["citation_id"] == citation
-                    for source in matching_sources
-                )
+                if any(source["citation_id"] == citation for source in matching_sources)
             ]
 
             issue_confidence = self.confidence_scorer.score(
@@ -564,7 +623,6 @@ class SupportService:
 
             issue_confidences.append(issue_confidence)
 
-        # The weakest issue determines overall confidence.
         confidence = min(issue_confidences)
 
         # 8. Apply the escalation threshold.
@@ -597,3 +655,116 @@ class SupportService:
             zendesk_ticket_status="not_required",
             llm_provider=provider,
         )
+
+    def handle_message(
+        self,
+        request: SupportChatRequest,
+    ) -> SupportChatResponse:
+
+        # Preserve the original workflow when Airtable is not configured.
+        if self.conversation_service is None:
+            return self._process_message(request)
+
+        if not request.conversation_id and not request.customer_email:
+            logger.info(
+                "Anonymous support request: conversation persistence skipped."
+            )
+            return self._process_message(request)
+
+        # Existing conversations must always have customer identification.
+        if request.conversation_id and not request.customer_email:
+            raise SupportServiceError(
+                "Customer email is required to continue an existing conversation."
+            )
+
+        conversation_service = self.conversation_service
+
+        try:
+            # 1. Identify an existing conversation or create a new one.
+            if request.conversation_id:
+
+                if not request.customer_email:
+                    raise SupportServiceError(
+                        "Customer email is required to continue "
+                        "an existing conversation."
+                    )
+
+                conversation = conversation_service.get_conversation(
+                    request.conversation_id,
+                    customer_email=request.customer_email,
+                )
+
+                if not conversation:
+                    raise SupportServiceError(
+                        "The requested conversation was not found."
+                    )
+
+                conversation_id = request.conversation_id
+
+                # 2. Retrieve history before saving the current message.
+                history = conversation_service.get_history(
+                    conversation_id,
+                    customer_email=request.customer_email,
+                )
+
+            else:
+
+                if not request.customer_email:
+                    raise SupportServiceError(
+                        "Customer email is required when conversation "
+                        "persistence is enabled."
+                    )
+
+                conversation = conversation_service.create_conversation(
+                    customer_email=request.customer_email,
+                    customer_name=request.customer_name,
+                )
+
+                conversation_id = conversation["conversation_id"]
+                history = []
+
+            # 3. Save the current customer message.
+            conversation_service.save_message(
+                conversation_id=conversation_id,
+                sender="customer",
+                content=request.message,
+                customer_email=request.customer_email,
+            )
+
+            # 4. Process the message using previous conversation history.
+            response = self._process_message(
+                request,
+                conversation_history=history,
+            )
+
+            # 5. Save the assistant response.
+            conversation_service.save_message(
+                conversation_id=conversation_id,
+                sender="assistant",
+                content=response.message,
+                intent=response.intent.value,
+                customer_email=request.customer_email,
+            )
+
+            # 6. Mark successful escalations as pending.
+            if response.status == "escalated" and response.zendesk_ticket_status in (
+                "created",
+                "already_exists",
+                "pending",
+            ):
+                conversation_service.update_status(
+                    conversation_id,
+                    "pending",
+                )
+
+            # 7. Return the conversation ID.
+            response.conversation_id = conversation_id
+
+            return response
+
+        except ConversationError as exc:
+            logger.exception("Conversation persistence failed.")
+
+            raise SupportServiceError(
+                "Unable to access or save this conversation."
+            ) from exc

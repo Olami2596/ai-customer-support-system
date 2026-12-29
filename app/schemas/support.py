@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.classification import IntentCategory
 
@@ -12,6 +12,7 @@ class SupportChatRequest(BaseModel):
     customer_email: str | None = Field(default=None, max_length=320)
     customer_name: str | None = Field(default=None, max_length=150)
     request_id: str | None = Field(default=None, max_length=150)
+    conversation_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("message")
     @classmethod
@@ -19,6 +20,14 @@ class SupportChatRequest(BaseModel):
         if not value.strip():
             raise ValueError("Message cannot be blank.")
         return value.strip()
+
+    @model_validator(mode="after")
+    def validate_conversation_owner(self):
+        if self.conversation_id and not self.customer_email:
+            raise ValueError(
+                "Customer email is required to continue an existing conversation."
+            )
+        return self
 
 
 class SourceCitation(BaseModel):
@@ -38,6 +47,7 @@ class SupportChatResponse(BaseModel):
     escalation_reasons: list[str] = Field(default_factory=list)
     sources: list[SourceCitation] = Field(default_factory=list)
     identified_intents: list[IntentCategory] = Field(default_factory=list)
+    conversation_id: str | None = None
 
     zendesk_ticket_id: int | None = None
     zendesk_ticket_status: Literal[

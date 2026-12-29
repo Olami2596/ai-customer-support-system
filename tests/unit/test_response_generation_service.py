@@ -113,3 +113,33 @@ def test_empty_sources_are_rejected():
             intent="refund_request",
             sources=[],
         )
+
+
+def test_conversation_history_is_included_as_context():
+    prompt = ResponseGenerationService._build_prompt(
+        message="Does that plan include priority support?",
+        intent="general_question",
+        sources=[
+            {
+                "citation_id": "S1",
+                "source_filename": "faq.txt",
+                "section_title": "Subscription Plans",
+                "text": "The Professional plan costs $49 per month.",
+            }
+        ],
+        conversation_history=[
+            {
+                "sender": "customer",
+                "content": "What does the Professional plan cost?",
+            },
+            {
+                "sender": "assistant",
+                "content": "It costs $49 per month.",
+            },
+        ],
+    )
+
+    assert "What does the Professional plan cost?" in prompt
+    assert "It costs $49 per month." in prompt
+    assert "Does that plan include priority support?" in prompt
+    assert "Do not treat previous assistant responses" in prompt
