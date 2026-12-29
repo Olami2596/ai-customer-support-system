@@ -32,6 +32,10 @@ class ReportScheduler:
 
         with self._lock:
 
+            if settings.demo_mode:
+                logger.info("Weekly report scheduler is disabled in demo mode.")
+                return False
+
             if not settings.report_scheduler_enabled:
                 logger.info("Weekly report scheduler is disabled.")
                 return False
@@ -48,6 +52,10 @@ class ReportScheduler:
                     "Weekly report scheduler was not started: "
                     "Resend configuration is incomplete."
                 )
+                return False
+
+            if settings.demo_mode:
+                logger.info("Weekly report scheduler is disabled in demo mode.")
                 return False
 
             try:

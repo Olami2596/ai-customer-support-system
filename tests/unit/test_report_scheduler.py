@@ -98,6 +98,8 @@ def configure_scheduler(monkeypatch):
         "Africa/Lagos",
     )
 
+    monkeypatch.setattr(settings, "demo_mode", False)
+
 
 def test_scheduler_starts(monkeypatch):
 

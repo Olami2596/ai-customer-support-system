@@ -8,6 +8,7 @@ from app.integrations.resend_client import (
     ResendClient,
     ResendError,
 )
+from app.integrations.demo_clients import get_demo_resend_client
 from app.services.weekly_report_service import (
     WeeklyReportService,
     WeeklyReportError,
@@ -67,7 +68,9 @@ class ReportEmailService:
         resend=None,
     ):
         self.report_service = report_service or WeeklyReportService()
-        self.resend = resend or ResendClient()
+        self.resend = resend or (
+            get_demo_resend_client() if settings.demo_mode else ResendClient()
+        )
 
     @classmethod
     def _build_html(cls, markdown_report: str) -> str:
@@ -128,7 +131,7 @@ class ReportEmailService:
             raise ReportEmailError("Resend is not configured for automated reporting.")
 
         # Follow the existing CSAT development email restriction.
-        if settings.email_mode.casefold() == "development":
+        if not settings.demo_mode and settings.email_mode.casefold() == "development":
 
             test_email = settings.resend_test_email
 

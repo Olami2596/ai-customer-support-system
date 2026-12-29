@@ -119,6 +119,7 @@ def test_development_mode_skips_wrong_recipient(
         "resend_test_email",
         "test@example.com",
     )
+    monkeypatch.setattr(settings, "demo_mode", False)
 
     report_service = FakeReportService(report=report)
     resend = FakeResend()

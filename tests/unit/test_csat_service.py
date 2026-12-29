@@ -83,6 +83,7 @@ class FakeResend:
 
 @pytest.fixture
 def setup_csat(monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", False)
     monkeypatch.setattr(settings, "secret_key", "test-secret")
     monkeypatch.setattr(settings, "csat_token_expiry_hours", 72)
     monkeypatch.setattr(settings, "email_mode", "development")
@@ -96,6 +97,8 @@ def setup_csat(monkeypatch):
         "app_base_url",
         "http://127.0.0.1:8000",
     )
+
+    # Keep the rest of your existing fixture unchanged.
 
     airtable = FakeAirtable()
     resend = FakeResend()
@@ -414,3 +417,47 @@ def test_summary_ignores_invalid_ratings(setup_csat):
 
     assert result["total_responses"] == 2
     assert result["average_rating"] == 4.0
+
+
+def test_demo_mode_allows_simulated_csat_email_to_customer(monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", True)
+    monkeypatch.setattr(settings, "email_mode", "development")
+    monkeypatch.setattr(
+        settings,
+        "resend_test_email",
+        "admin@example.com",
+    )
+    monkeypatch.setattr(settings, "secret_key", "test-secret")
+    monkeypatch.setattr(settings, "csat_token_expiry_hours", 72)
+    monkeypatch.setattr(
+        settings,
+        "app_base_url",
+        "http://127.0.0.1:8000",
+    )
+
+    airtable = FakeAirtable()
+    resend = FakeResend()
+
+    service = CSATService(
+        airtable=airtable,
+        resend=resend,
+        token_service=CSATTokenService(),
+    )
+
+    conversation = {
+        "conversation_id": "demo-conversation-123",
+        "customer_email": "customer@example.com",
+        "customer_name": "Demo Customer",
+        "status": "resolved",
+    }
+
+    result = service.issue_survey(conversation)
+
+    assert result["status"] == "sent"
+    assert len(resend.sent_emails) == 1
+    assert resend.sent_emails[0]["recipient"] == "customer@example.com"
+
+    survey = airtable.records["CSAT Responses"][0]["fields"]
+
+    assert survey["survey_status"] == "sent"
+    assert survey["customer_email"] == "customer@example.com"

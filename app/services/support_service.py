@@ -21,6 +21,7 @@ from app.services.response_generation_service import (
     ResponseGenerationService,
 )
 from app.services.zendesk_service import ZendeskService
+from app.integrations.demo_clients import get_demo_zendesk_client
 from app.services.conversation_service import (
     ConversationError,
     ConversationService,
@@ -58,7 +59,9 @@ class SupportService:
 
         self.frustration_detector = frustration_detector or FrustrationDetector()
 
-        self.zendesk = zendesk or ZendeskService()
+        self.zendesk = zendesk or (
+            get_demo_zendesk_client() if settings.demo_mode else ZendeskService()
+        )
 
         self.conversation_service = conversation_service
 

@@ -16,6 +16,7 @@ from app.integrations.resend_client import (
     ResendClient,
     ResendError,
 )
+from app.integrations.demo_clients import get_demo_resend_client
 from app.services.csat_token_service import (
     CSATTokenError,
     CSATTokenService,
@@ -51,7 +52,9 @@ class CSATService:
         token_service=None,
     ):
         self.airtable = airtable or AirtableClient()
-        self.resend = resend or ResendClient()
+        self.resend = resend or (
+            get_demo_resend_client() if settings.demo_mode else ResendClient()
+        )
         self.tokens = token_service or CSATTokenService()
 
     @staticmethod
@@ -170,7 +173,7 @@ class CSATService:
             raise CSATError("The survey identifier is missing.")
 
         # Development mode must only send to the configured test recipient.
-        if settings.email_mode.casefold() == "development":
+        if not settings.demo_mode and settings.email_mode.casefold() == "development":
             test_email = settings.resend_test_email
 
             if not test_email or customer_email.casefold() != test_email.casefold():

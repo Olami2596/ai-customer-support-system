@@ -4,6 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "AI Customer Support System"
     app_env: str = "development"
+    # Explicit opt-in: routes external ticket/email actions to in-process demo adapters.
+    demo_mode: bool = False
     debug: bool = True
     confidence_threshold: float = 0.7
     max_conversation_turns: int = 5
