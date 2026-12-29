@@ -18,3 +18,6 @@ APScheduler
 Markdown
 bleach
 tzdata
+streamlit
+pandas
+plotly
