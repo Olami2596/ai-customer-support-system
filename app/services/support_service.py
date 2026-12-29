@@ -223,9 +223,7 @@ class SupportService:
             if not isinstance(content, str) or not content.strip():
                 continue
 
-            context_messages.append(
-                f"{sender}: {content.strip()[:500]}"
-            )
+            context_messages.append(f"{sender}: {content.strip()[:500]}")
 
         if not context_messages:
             return issues
@@ -666,9 +664,7 @@ class SupportService:
             return self._process_message(request)
 
         if not request.conversation_id and not request.customer_email:
-            logger.info(
-                "Anonymous support request: conversation persistence skipped."
-            )
+            logger.info("Anonymous support request: conversation persistence skipped.")
             return self._process_message(request)
 
         # Existing conversations must always have customer identification.
@@ -737,7 +733,42 @@ class SupportService:
                 conversation_history=history,
             )
 
-            # 5. Save the assistant response.
+            # 5. Persist analytics metadata.
+            analytics_fields = {
+                "intent": response.intent.value,
+            }
+
+            if response.status == "escalated":
+                analytics_fields.update(
+                    {
+                        "escalated": True,
+                        "escalation_reasons": "\n".join(response.escalation_reasons),
+                        "zendesk_ticket_status": (response.zendesk_ticket_status),
+                    }
+                )
+
+                if response.zendesk_ticket_id is not None:
+                    analytics_fields["zendesk_ticket_id"] = response.zendesk_ticket_id
+
+            try:
+                analytics_updater = getattr(
+                    conversation_service,
+                    "update_analytics_fields",
+                    None,
+                )
+
+                if callable(analytics_updater):
+                    analytics_updater(
+                        conversation_id,
+                        analytics_fields,
+                    )
+
+            except ConversationError:
+                # Analytics persistence must not interrupt
+                # an otherwise successful customer interaction.
+                logger.exception("Unable to persist support analytics metadata.")
+
+            # 6. Save the assistant response.
             conversation_service.save_message(
                 conversation_id=conversation_id,
                 sender="assistant",
@@ -746,7 +777,7 @@ class SupportService:
                 customer_email=request.customer_email,
             )
 
-            # 6. Mark successful escalations as pending.
+            # 7. Mark successful escalations as pending.
             if response.status == "escalated" and response.zendesk_ticket_status in (
                 "created",
                 "already_exists",
@@ -757,7 +788,7 @@ class SupportService:
                     "pending",
                 )
 
-            # 7. Return the conversation ID.
+            # 8. Return the conversation ID.
             response.conversation_id = conversation_id
 
             return response

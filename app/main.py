@@ -5,6 +5,8 @@ from app.api.routes.classification import router as classification_router
 from app.api.routes.support import router as support_router
 from app.api.routes.csat import router as csat_router
 from app.api.routes import agent
+from app.api.routes import analytics
+from app.api.routes import reports
 
 app = FastAPI(
     title=settings.app_name,
@@ -30,6 +32,16 @@ app.include_router(
 
 app.include_router(
     agent.router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    analytics.router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    reports.router,
     prefix="/api/v1",
 )
 

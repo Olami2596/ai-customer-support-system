@@ -216,6 +216,42 @@ class ConversationService:
         except AirtableError as exc:
             raise ConversationError("Unable to retrieve conversation history.") from exc
 
+    def update_analytics_fields(
+        self,
+        conversation_id: str,
+        fields: dict,
+    ) -> dict:
+        allowed_fields = {
+            "intent",
+            "escalated",
+            "escalation_reasons",
+            "zendesk_ticket_id",
+            "zendesk_ticket_status",
+        }
+
+        if not fields or not set(fields).issubset(allowed_fields):
+            raise ConversationError("Invalid conversation analytics fields.")
+
+        conversation = self.get_conversation(conversation_id)
+
+        if not conversation:
+            raise ConversationNotFoundError("Conversation was not found.")
+
+        try:
+            updated = self.airtable.update_record(
+                self.CONVERSATIONS,
+                conversation["record_id"],
+                fields,
+            )
+
+            return {
+                "record_id": updated["id"],
+                **updated.get("fields", {}),
+            }
+
+        except AirtableError as exc:
+            raise ConversationError("Unable to update conversation analytics.") from exc
+
     def update_status(
         self,
         conversation_id: str,
